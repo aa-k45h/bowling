@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/three/loaders/GLTFLoader.js';
 import { Reflector } from '../vendor/three/objects/Reflector.js';
 import { BALL_R, HEAD_Z, LANE, SPOTS } from './physics.js';
+import { BEFORE, ContactShade, FinalPass, Particles, Surfaces, shadowFocus } from './effects.js';
 
 const PITCH = 1.76; // lane spacing in tools/blender/build_assets.py
 const APPROACH = 4.7;
@@ -67,11 +68,16 @@ export class AlleyView {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#0a3c40');
+    this.scene.background = new THREE.Color('#1d1a1b');
     this.camera = new THREE.PerspectiveCamera(38, 1, 0.1, 45);
     this.eye = new THREE.Vector3(0, 2.0, -5);
     this.look = new THREE.Vector3(0, 2.0, -17.6);
     this.calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.on = { ...BEFORE };
+    this.surfaces = new Surfaces(this.renderer.capabilities.getMaxAnisotropy());
+    this.final = new FinalPass();
+    this.particles = new Particles();
+    this.scene.add(this.particles.points);
     this.cardTop = 0.5; // where the menu card starts, as a share of the window height
   }
 
@@ -85,17 +91,26 @@ export class AlleyView {
       const { glb } = JSON.parse(new TextDecoder().decode(await get(`${name}.json`)));
       return Uint8Array.from(atob(glb), (c) => c.charCodeAt(0)).buffer;
     };
-    const [hall, props, light] = await Promise.all([model('alley'), model('props'), get('lightmap.jpg')]);
+    const [hall, props, light, ao] = await Promise.all([model('alley'), model('props'), get('lightmap.jpg'), get('ao.jpg')]);
     const loader = new GLTFLoader();
     const [hallGltf, propsGltf, bitmap] = await Promise.all([
       loader.parseAsync(hall, ''),
       loader.parseAsync(props, ''),
       createImageBitmap(new Blob([light], { type: 'image/jpeg' })),
     ]);
+    const shade = new THREE.Texture(await createImageBitmap(new Blob([ao], { type: 'image/jpeg' })));
+    shade.flipY = false;
+    shade.needsUpdate = true;
+    this.surfaces.u.tAO.value = shade;
     this.#buildHall(hallGltf.scene, bitmap, info.lightmapScale);
     this.#buildProps(propsGltf.scene);
     this.#buildFloor();
     this.#buildGuide();
+    // Build the shaders while the loading bar is still up, so the first frame does not stall.
+    this.renderer.setRenderTarget(this.final.target);
+    const ready = this.renderer.compileAsync(this.scene, this.camera);
+    this.renderer.setRenderTarget(null);
+    await ready;
   }
 
   #buildHall(root, bitmap, scale) {
@@ -106,6 +121,7 @@ export class AlleyView {
     lm.needsUpdate = true;
     const aniso = this.renderer.capabilities.getMaxAnisotropy();
     // Blender already worked out the light, so the hall needs no live lights at all.
+    const glows = [];
     root.traverse((o) => {
       if (!o.isMesh) return;
       const m = o.material;
@@ -113,14 +129,27 @@ export class AlleyView {
       if (m.name.startsWith('glow_')) {
         const strength = { glow_lamp: 1.6, glow_pins: 2.5, glow_porthole: 1.3, glow_sign: 1.15 }[m.name] ?? 1;
         o.material = new THREE.MeshBasicMaterial({ color: m.emissive.clone().multiplyScalar(strength) });
+        glows.push(o.material);
       } else {
         o.material = new THREE.MeshBasicMaterial({ color: m.color, map: m.map, lightMap: lm, lightMapIntensity: scale * Math.PI });
+        this.surfaces.hall(o.material, m.name);
       }
     });
     this.scene.add(root);
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(this.scene, 0.01, 0.1, 40, { position: new THREE.Vector3(0, 0.6, -9) }).texture;
-    this.scene.environmentIntensity = 1.5;
+    const around = (z, y) => pmrem.fromScene(this.scene, 0.01, 0.1, 40, { position: new THREE.Vector3(0, y, z) }).texture;
+    this.envPlain = around(-9, 0.6);
+    // For the HDR version the lamps are captured at something nearer their true brightness,
+    // so they leave real highlights, and the pins get the light of their own bay.
+    for (const g of glows) g.color.multiplyScalar(3.5);
+    this.envBall = around(-7, 0.4);
+    this.envPins = around(-17.0, 0.45);
+    const room = new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+    const cube = new THREE.CubeCamera(0.1, 40, room);
+    cube.position.set(0, 1.1, -9);
+    cube.update(this.renderer, this.scene);
+    this.surfaces.u.tRoom.value = room.texture;
+    for (const g of glows) g.color.multiplyScalar(1 / 3.5);
     pmrem.dispose();
   }
 
@@ -132,7 +161,10 @@ export class AlleyView {
 
     this.pinParts = [];
     pin.traverse((o) => o.isMesh && this.pinParts.push(o));
-    for (const p of this.pinParts) p.material.roughness = 0.22;
+    for (const p of this.pinParts) {
+      p.material.roughness = 0.22;
+      this.surfaces.prop(p.material, { bump: 0.05, rough: 0.2, vary: 0.22, scuff: 1 });
+    }
     this.pinPool = Array.from({ length: 10 }, () => {
       const g = new THREE.Group();
       for (const p of this.pinParts) {
@@ -157,7 +189,10 @@ export class AlleyView {
     ball.traverse((o) => {
       if (!o.isMesh) return;
       const m = new THREE.Mesh(o.geometry, o.material);
-      if (o.material.name === 'ball') this.ballMaterial = o.material;
+      if (o.material.name === 'ball') {
+        this.ballMaterial = o.material;
+        this.surfaces.prop(o.material, { bump: 0.02, rough: 0.09, vary: 0.2, scuff: 0 });
+      }
       m.castShadow = true;
       this.ball.add(m);
     });
@@ -175,6 +210,15 @@ export class AlleyView {
     this.blob = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.34).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
     this.blob.renderOrder = 3;
     this.scene.add(this.blob);
+    this.contact = new ContactShade(this.blob.material.map, 50);
+    const upright = new THREE.Quaternion();
+    let n = 10;
+    for (const lane of [-2, -1, 1, 2]) for (const [x, z] of SPOTS) {
+      this.contact.set(0, { x, y: 0, z }, upright); // measured on our own lane, then moved across
+      this.contact.mesh.getMatrixAt(0, at);
+      this.contact.mesh.setMatrixAt(n++, at.premultiply(new THREE.Matrix4().makeTranslation(lane * PITCH, 0, 0)));
+    }
+    this.scene.add(this.contact.mesh);
 
     const sun = new THREE.DirectionalLight('#fff3df', 2.4);
     sun.position.set(-0.5, 2.6, HEAD_Z + 2.4);
@@ -185,6 +229,7 @@ export class AlleyView {
     sun.shadow.bias = -0.0006;
     sun.shadow.normalBias = 0.004;
     this.scene.add(sun, sun.target);
+    this.sun = sun;
   }
 
   #buildFloor() {
@@ -208,6 +253,46 @@ export class AlleyView {
     shade.receiveShadow = true;
     shade.renderOrder = 2;
     this.scene.add(shade);
+    // The soft-shadow version follows the action, so it needs the whole lane and approach.
+    const long = [];
+    const strip = (w, z0, z1) => long.push(-w, 0, z0, w, 0, z0, w, 0, z1, -w, 0, z0, w, 0, z1, -w, 0, z1);
+    strip(half, 0, -end);
+    strip(1.6, APPROACH, 0);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(long, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(long.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+    this.shadeLong = new THREE.Mesh(g, new THREE.ShadowMaterial({ opacity: 0.5, depthWrite: false }));
+    this.shadeLong.position.y = 0.004;
+    this.shadeLong.receiveShadow = true;
+    this.shadeLong.renderOrder = 2;
+    this.scene.add(this.shadeLong);
+    this.shadeDeck = shade;
+  }
+
+  /** Applies a full set of switches, { noise: true, ... }. Cheap: nothing is recompiled. */
+  setEffects(on) {
+    this.on = { ...on };
+    const u = this.surfaces.u;
+    for (const [key, id] of [['uNoise', 'noise'], ['uNormal', 'normal'], ['uRough', 'rough'], ['uAO', 'ao'], ['uEnv', 'env'], ['uPlanar', 'planar']]) u[key].value = on[id] ? 1 : 0;
+    this.mirror.visible = on.planar;
+    this.contact.mesh.visible = on.ao;
+    this.blob.material.opacity = on.shadow && !on.ao ? 0.6 : 1;
+    this.scene.environment = on.env ? this.envBall : this.envPlain;
+    this.scene.environmentIntensity = on.env ? 1.15 : 1.5;
+    for (const p of this.pinParts) {
+      p.material.envMap = on.env ? this.envPins : this.envPlain;
+      p.material.envMapIntensity = on.env ? 1.05 : 1.5;
+    }
+    this.shadeDeck.visible = !on.shadow;
+    this.shadeLong.visible = on.shadow;
+    this.sun.shadow.radius = on.shadow ? 3.2 : 1;
+    this.particles.points.visible = on.particles;
+    if (!on.particles) this.particles.clear();
+  }
+
+  /** Something hit something; at is where. Purely visual. */
+  spark(kind, speed, at) {
+    if (this.on.particles) this.particles.emit(kind, speed, at);
   }
 
   #buildGuide() {
@@ -252,6 +337,10 @@ export class AlleyView {
       g.position.copy(p.body.translation());
       g.quaternion.copy(p.body.rotation());
     });
+    if (this.on.ao) {
+      for (let i = 0; i < 10; i++) this.contact.set(i, lane.pins[i] && this.pinPool[i].position, this.pinPool[i].quaternion);
+      this.contact.done();
+    }
     if (lane.ball) {
       this.ball.position.copy(lane.ball.body.translation());
       this.ball.quaternion.copy(lane.ball.body.rotation()).multiply(this.throwPose);
@@ -272,6 +361,8 @@ export class AlleyView {
     this.camera.aspect = w / h;
     this.tall = w / h < 0.8;
     this.camera.updateProjectionMatrix();
+    this.final.setSize(Math.round(w * dpr), Math.round(h * dpr));
+    this.particles.points.material.uniforms.uScale.value = (h * dpr) / (2 * Math.tan((this.camera.fov * Math.PI) / 360));
     this.mirror?.getRenderTarget().setSize(Math.round((w * dpr) / 2), Math.round((h * dpr) / 2));
   }
 
@@ -315,10 +406,14 @@ export class AlleyView {
     return { x: ((p.x + 1) / 2) * w, y: ((1 - p.y) / 2) * h, scale: h / (2 * Math.tan((this.camera.fov * Math.PI) / 360) * dist) };
   }
 
-  render() {
+  render(dt = 0) {
     const b = this.ball.position;
     this.blob.visible = this.ball.visible && Math.abs(b.x) < LANE.half && b.z > -LANE.end;
     this.blob.position.set(b.x, 0.005, b.z);
-    this.renderer.render(this.scene, this.camera);
+    const z = this.on.shadow ? shadowFocus(this.ball) : HEAD_Z - 0.4;
+    this.sun.position.set(-0.5, 2.6, z + 2.8);
+    this.sun.target.position.set(0, 0, z);
+    if (this.on.particles) this.particles.update(dt);
+    this.final.render(this.renderer, this.scene, this.camera, this.ball, this.on, dt);
   }
 }

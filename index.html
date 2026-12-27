@@ -29,7 +29,14 @@
   <button id="bowl" type="button"><b>Bowl</b><small>hold, then let go</small></button>
 </form>
 
-<nav id="corner"><button id="mute" type="button" aria-pressed="false">Sound on</button><button id="quit" type="button">New game</button></nav>
+<nav id="corner"><button id="visualsbtn" type="button" aria-expanded="false" aria-controls="visuals">Visuals</button><button id="mute" type="button" aria-pressed="false">Sound on</button><button id="quit" type="button">New game</button></nav>
+
+<aside id="visuals" aria-label="Visual effects" hidden>
+  <div class="top"><strong>Visuals</strong><output id="fps"></output><button id="visualsclose" type="button">Close</button></div>
+  <div id="effects"></div>
+  <p id="autooff" role="status" hidden></p>
+  <button id="compare" type="button" aria-pressed="false">Show before</button>
+</aside>
 
 <main id="card">
   <h1>Ten Pin</h1>
@@ -45,7 +52,7 @@
     <button class="go" type="submit">Start bowling</button>
     <button id="resume" type="button" hidden>Carry on last game</button>
     <p class="how">Drag the ball to move it and the lane to aim. Hold <b>Bowl</b> and let go when the ring shows the power you want. Spin curves the ball late, once it leaves the oil.</p>
-    <p class="how keys">Keys: left and right move, A and D aim, Q and E spin, hold Space to bowl.</p>
+    <p class="how keys">Keys: left and right move, A and D aim, Q and E spin, hold Space to bowl, V opens the visual effects.</p>
   </form>
   <section id="result"><ol id="ranking"></ol><p id="best"></p>
     <button class="go" id="again" type="button">Play again</button><button id="change" type="button">Change players</button></section>

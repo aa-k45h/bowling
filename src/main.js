@@ -1,5 +1,6 @@
 import { position, callFor, currentTotal } from './scoring.js';
 import { Sound } from './audio.js';
+import { VisualsPanel } from './panel.js';
 import { $, drawSheet, drawPins, shout, drawNames, drawResult } from './ui.js';
 
 const COLORS = ['#d8222c', '#12a5a0', '#f0ad1e', '#6b4fc4'];
@@ -23,6 +24,7 @@ sound.muted = !!saved.muted;
 let view;
 let lane;
 let DT;
+let panel;
 let game = null; // { players: [{ name, color, rolls }], turn, standing }
 let phase = 'menu'; // menu | aim | charge | roll | machine
 const shot = { x: 0, angle: 0, spin: 0 };
@@ -64,6 +66,7 @@ function release() {
   view.startThrow();
   lane.throwBall({ x: shot.x, z: view.ball.position.z, angle: (shot.angle + wobble) * DEG, spin: shot.spin, speed: 5.6 + 3.9 * power });
   sound.release();
+  view.spark('release', 0, view.ball.position);
   $('controls').classList.add('busy');
   $('bowl').classList.remove('hot');
 }
@@ -228,6 +231,7 @@ let last = 0;
 let acc = 0;
 function frame(now) {
   requestAnimationFrame(frame);
+  if (!debug.paused) panel.frame((now - last) / 1000);
   if (!debug.paused) tick(Math.min((now - last) / 1000, 0.05));
   last = now;
 }
@@ -256,7 +260,7 @@ function tick(dt, draw = true) {
   else sound.roll(0, false);
   const t = lane.cycle?.t ?? 0;
   view.moveCamera(phase === 'menu' ? 'sign' : aiming || (phase === 'machine' && t > 2.4) ? 'stand' : phase === 'roll' ? 'follow' : 'pins', dt, aiming ? shot.x : 0);
-  if (draw) view.render();
+  if (draw) view.render(dt);
 }
 
 let shown = '';
@@ -277,7 +281,10 @@ async function boot() {
     bar.value = 0.2;
     await RAPIER.init();
     DT = physics.DT;
-    lane = new physics.BowlingLane(RAPIER, (kind, speed) => sound.hit(kind, speed));
+    lane = new physics.BowlingLane(RAPIER, (kind, speed) => {
+      sound.hit(kind, speed);
+      if (lane.ball) view.spark(kind, speed, lane.ball.body.translation());
+    });
     view = new AlleyView($('view'));
     await view.load('assets/', (f) => { bar.value = 0.2 + 0.8 * f; });
   } catch (err) {
@@ -288,6 +295,7 @@ async function boot() {
   }
   addEventListener('resize', resize);
   bindControls();
+  panel = new VisualsPanel(saved.visuals, (on) => view.setEffects(on), (visuals) => store.write({ visuals }));
   const hot = window.claude?.hot;
   hot?.snapshot?.(() => ({ playing: phase !== 'menu' }));
   const names = saved.names ?? [];
@@ -300,5 +308,5 @@ async function boot() {
 boot();
 
 // Lets the browser test drive the game without waiting in real time.
-export const debug = { paused: false, tick, shot, setShot, charge, release, state: () => ({ phase, game, power, lane, view }), setPower: (p) => { power = p; } };
+export const debug = { paused: false, tick, shot, setShot, charge, release, state: () => ({ phase, game, power, lane, view, panel }), setPower: (p) => { power = p; } };
 if (new URLSearchParams(location.search).has('debug')) window.tenpin = debug;
