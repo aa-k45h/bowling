@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ten Pin</title>
+<meta name="claude:search" content="Ten Pin is a classic 3D ten-pin bowling game for one to four players sharing a screen. Choose where to stand, aim, add spin and hold to set the power, then watch real pin physics play out over ten frames with a proper scoresheet. It looks like a 1960s bowling alley in turquoise and cherry red.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Patrick+Hand&family=Yellowtail&display=swap">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports": {"three": "./vendor/three/three.module.js"}}</script>
+</head>
+<body data-screen="loading">
+<canvas id="view" aria-label="Bowling lane. Drag the ball to move it, drag the lane to aim."></canvas>
+
+<header id="sheet">
+  <div class="who"><strong id="player"></strong><span id="turn"></span>
+    <svg id="pins" viewBox="0 0 44 38" role="img" aria-label="Pins standing"></svg></div>
+  <table aria-label="Scoresheet"><thead><tr id="nums"></tr></thead><tbody><tr id="marks"></tr><tr id="totals"></tr></tbody></table>
+  <ul id="others"></ul>
+</header>
+
+<p id="call" aria-live="polite"></p>
+
+<form id="controls">
+  <label for="stand">Stand</label><input id="stand" type="range" min="-0.4" max="0.4" step="0.005" value="0">
+  <label for="aim">Aim</label><input id="aim" type="range" min="-3" max="3" step="0.02" value="0">
+  <label for="spin">Spin</label><input id="spin" type="range" min="-1" max="1" step="0.02" value="0">
+  <button id="bowl" type="button"><b>Bowl</b><small>hold, then let go</small></button>
+</form>
+
+<nav id="corner"><button id="mute" type="button" aria-pressed="false">Sound on</button><button id="quit" type="button">New game</button></nav>
+
+<main id="card">
+  <h1>Ten Pin</h1>
+  <section id="loading"><p id="loadtext">Opening the alley…</p><progress id="bar" max="1" value="0"></progress></section>
+  <form id="setup">
+    <fieldset id="count"><legend>Players</legend>
+      <label><input type="radio" name="n" id="n1" value="1" checked><span>1</span></label>
+      <label><input type="radio" name="n" id="n2" value="2"><span>2</span></label>
+      <label><input type="radio" name="n" id="n3" value="3"><span>3</span></label>
+      <label><input type="radio" name="n" id="n4" value="4"><span>4</span></label>
+    </fieldset>
+    <div id="names"></div>
+    <button class="go" type="submit">Start bowling</button>
+    <button id="resume" type="button" hidden>Carry on last game</button>
+    <p class="how">Drag the ball to move it and the lane to aim. Hold <b>Bowl</b> and let go when the ring shows the power you want. Spin curves the ball late, once it leaves the oil.</p>
+    <p class="how keys">Keys: left and right move, A and D aim, Q and E spin, hold Space to bowl.</p>
+  </form>
+  <section id="result"><ol id="ranking"></ol><p id="best"></p>
+    <button class="go" id="again" type="button">Play again</button><button id="change" type="button">Change players</button></section>
+</main>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
