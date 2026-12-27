@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <title>Ten Pin</title>
-<meta name="claude:search" content="Ten Pin is a classic 3D ten-pin bowling game for one to four players sharing a screen. Choose where to stand, aim, add spin and hold to set the power, then watch real pin physics play out over ten frames with a proper scoresheet. It looks like a 1960s bowling alley in turquoise and cherry red.">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="claude:search" content="Ten Pin is a 3D ten-pin bowling game set in a neon alley at night. Play with friends on one screen or against one to three computer rivals on easy, medium or hard. Pick a ball from the moving tray, place it with a finger, time the swinging aimer, then hold and let go to bowl with real pin physics. Other lanes play their own games and show live scores on screens overhead.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Patrick+Hand&family=Yellowtail&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Yellowtail&display=swap">
 <link rel="stylesheet" href="style.css">
 <script type="importmap">{"imports": {"three": "./vendor/three/three.module.js"}}</script>
 </head>
 <body data-screen="loading">
-<canvas id="view" aria-label="Bowling lane. Drag the ball to move it, drag the lane to aim."></canvas>
+<canvas id="view" aria-label="Bowling lane. Drag the ball to place it, then press and hold the lane to bowl."></canvas>
 
 <header id="sheet">
   <div class="who"><strong id="player"></strong><span id="turn"></span>
@@ -21,42 +21,79 @@
 </header>
 
 <p id="call" aria-live="polite"></p>
-
-<form id="controls">
-  <label for="stand">Stand</label><input id="stand" type="range" min="-0.4" max="0.4" step="0.005" value="0">
-  <label for="aim">Aim</label><input id="aim" type="range" min="-3" max="3" step="0.02" value="0">
-  <label for="spin">Spin</label><input id="spin" type="range" min="-1" max="1" step="0.02" value="0">
-  <button id="bowl" type="button"><b>Bowl</b><small>hold, then let go</small></button>
-</form>
-
-<nav id="corner"><button id="visualsbtn" type="button" aria-expanded="false" aria-controls="visuals">Visuals</button><button id="mute" type="button" aria-pressed="false">Sound on</button><button id="quit" type="button">New game</button></nav>
-
-<aside id="visuals" aria-label="Visual effects" hidden>
-  <div class="top"><strong>Visuals</strong><output id="fps"></output><button id="visualsclose" type="button">Close</button></div>
-  <div id="effects"></div>
-  <p id="autooff" role="status" hidden></p>
-  <button id="compare" type="button" aria-pressed="false">Show before</button>
-</aside>
+<div id="power" hidden></div>
+<p id="hint" role="status"></p>
+<button id="skip" type="button">Skip turn</button>
+<button id="menubtn" type="button" aria-expanded="false" aria-controls="menu">Menu</button>
 
 <main id="card">
   <h1>Ten Pin</h1>
   <section id="loading"><p id="loadtext">Opening the alley…</p><progress id="bar" max="1" value="0"></progress></section>
   <form id="setup">
+    <fieldset class="wide"><legend>Play against</legend>
+      <label><input type="radio" name="mode" value="cpu" checked><span>Computer</span></label>
+      <label><input type="radio" name="mode" value="friends"><span>Friends</span></label>
+    </fieldset>
+    <div id="versus">
+      <fieldset><legend>Level</legend>
+        <label><input type="radio" name="level" value="easy" checked><span>Easy</span></label>
+        <label><input type="radio" name="level" value="medium"><span>Medium</span></label>
+        <label><input type="radio" name="level" value="hard"><span>Hard</span></label>
+      </fieldset>
+      <fieldset><legend>Rivals</legend>
+        <label><input type="radio" name="r" value="1" checked><span>1</span></label>
+        <label><input type="radio" name="r" value="2"><span>2</span></label>
+        <label><input type="radio" name="r" value="3"><span>3</span></label>
+      </fieldset>
+    </div>
     <fieldset id="count"><legend>Players</legend>
-      <label><input type="radio" name="n" id="n1" value="1" checked><span>1</span></label>
-      <label><input type="radio" name="n" id="n2" value="2"><span>2</span></label>
-      <label><input type="radio" name="n" id="n3" value="3"><span>3</span></label>
-      <label><input type="radio" name="n" id="n4" value="4"><span>4</span></label>
+      <label><input type="radio" name="n" value="1"><span>1</span></label>
+      <label><input type="radio" name="n" value="2" checked><span>2</span></label>
+      <label><input type="radio" name="n" value="3"><span>3</span></label>
+      <label><input type="radio" name="n" value="4"><span>4</span></label>
     </fieldset>
     <div id="names"></div>
     <button class="go" type="submit">Start bowling</button>
     <button id="resume" type="button" hidden>Carry on last game</button>
-    <p class="how">Drag the ball to move it and the lane to aim. Hold <b>Bowl</b> and let go when the ring shows the power you want. Spin curves the ball late, once it leaves the oil.</p>
-    <p class="how keys">Keys: left and right move, A and D aim, Q and E spin, hold Space to bowl, V opens the visual effects.</p>
   </form>
   <section id="result"><ol id="ranking"></ol><p id="best"></p>
     <button class="go" id="again" type="button">Play again</button><button id="change" type="button">Change players</button></section>
 </main>
+
+<div id="shade" hidden></div>
+<aside id="menu" aria-label="Menu" hidden>
+  <section id="menu-main">
+    <div class="top"><strong>Menu</strong><button type="button" data-close>Close</button></div>
+    <label class="switch"><span>Sound</span><input type="checkbox" id="soundon"></label>
+    <label class="switch"><span>Music</span><input type="checkbox" id="musicon"></label>
+    <button type="button" data-view="rules">How to play</button>
+    <button type="button" data-view="visuals">Visual effects</button>
+    <button type="button" class="ingame" id="restart">Start game again</button>
+    <button type="button" class="ingame" id="quit">Quit game</button>
+  </section>
+  <section id="menu-rules" hidden>
+    <div class="top"><strong>How to play</strong><button type="button" data-view="main">Back</button></div>
+    <h2>Your throw</h2>
+    <ol>
+      <li><b>Pick.</b> Tap a ball on the moving tray to swap it for yours. Heavy balls plough through the pins, light ones are faster, and some curve more.</li>
+      <li><b>Place.</b> Drag the ball where you want it and lift your finger.</li>
+      <li><b>Aim.</b> The arrows swing from side to side. Press and hold the moment they point where you want.</li>
+      <li><b>Bowl.</b> The ring shows your power. Let go to bowl. Slide sideways before you let go to curve the ball. Past the red mark, power costs accuracy.</li>
+    </ol>
+    <h2>Scoring</h2>
+    <p>A game is ten frames, with up to two balls in each. Every pin is a point.</p>
+    <p><b>Strike (X):</b> all ten with the first ball. Worth 10 plus your next two balls.</p>
+    <p><b>Spare (/):</b> all ten with two balls. Worth 10 plus your next ball.</p>
+    <p>A strike or spare in the tenth frame earns extra balls to finish. A perfect game is 300.</p>
+    <p class="keys"><b>Keys:</b> left and right move the ball, Enter places it, hold Space to bowl, left and right while holding curve it, B changes ball, M opens this menu.</p>
+  </section>
+  <section id="menu-visuals" hidden>
+    <div class="top"><strong>Visual effects</strong><output id="fps"></output><button type="button" data-view="main">Back</button></div>
+    <div id="effects"></div>
+    <p id="autooff" role="status" hidden></p>
+    <button id="compare" type="button" aria-pressed="false">Show before</button>
+  </section>
+</aside>
 <script type="module" src="src/main.js"></script>
 </body>
 </html>

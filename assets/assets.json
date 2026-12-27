@@ -1,9 +1,11 @@
 {
-  "lightmapScale": 2.0368,
+  "lightmapScale": 6.1238,
   "bytes": {
-    "alley.glb": 1756184,
-    "props.glb": 703184,
-    "lightmap.jpg": 712648,
-    "ao.jpg": 190010
+    "alley.glb": 883624,
+    "neon.glb": 482896,
+    "props.glb": 781140,
+    "lightmap.jpg": 458089,
+    "ao.jpg": 111135,
+    "throws.json": 261377
   }
 }

@@ -1,8 +1,9 @@
 """Builds every 3D asset for the game with Blender (tested with bpy 5.3.1).
 
-    python tools/blender/build_assets.py [--quick]
+    python tools/blender/build_assets.py [--quick] [--props]     # --props: only the pins, balls and tray
 
-Writes assets/alley.glb (static hall), assets/props.glb (Pin, Ball, Sweep) and
+Writes assets/alley.glb (static hall), assets/neon.glb (its tubes and light strips),
+assets/props.glb (pins, ball, sweep, ball tray) and
 assets/lightmap.jpg (Cycles bake of the hall's lighting), plus assets/assets.json
 with the bake's brightness scale and the file sizes for the loading bar.
 
@@ -17,10 +18,12 @@ import sys
 import bpy  # must come first: it puts Blender's own modules on the path
 import addon_utils
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.normpath(os.path.join(HERE, "..", "..", "assets"))
 QUICK = "--quick" in sys.argv
+PROPS = "--props" in sys.argv
 LM_SIZE = 1024 if QUICK else 2048
 LM_SAMPLES = 24 if QUICK else 72      # the denoiser does the rest
 
@@ -28,16 +31,16 @@ IN = 0.0254
 LANE_W = 41.5 * IN
 GUTTER_W = 9.25 * IN
 LANE_END = 19.16          # end of the pin deck
-PITCH = 1.76              # lane centre to lane centre
+PITCH = 1.76              # lane centre to lane centre (src/layout.js holds the same numbers)
 HALF = LANE_W / 2
 OUTER = HALF + GUTTER_W
-HALL_X = 4.75
-BACK_Y = -7.0
+HALL_X = 9.6
+BACK_Y = -12.0
 MASK_Y = 17.62
 MASK_Z = 0.80
-CEIL = 3.5
+CEIL = 4.8
 PIT_Y = 20.1
-LANES = range(-2, 3)
+LANES = range(-4, 5)
 
 addon_utils.enable("cycles", default_set=True)
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -137,17 +140,83 @@ def marble_texture():
     return image_from("marble", np.dstack([s, s, s]))
 
 
+def from_pil(name, im):
+    return image_from(name, np.asarray(im.convert("RGB"))[::-1].astype(np.float32) / 255)
+
+
+def carpet_texture():
+    """The dark, squiggly carpet every late-night alley seems to own."""
+    n, k = 1024, 2
+    im = Image.new("RGB", (n * k, n * k), "#17123a")
+    d = ImageDraw.Draw(im)
+    cols = ["#ff3d9a", "#25d5e8", "#ffc13b", "#8a5cff", "#5ee06a"]
+    for i in range(46):
+        c = cols[i % 5]
+        x, y = rng.integers(0, n * k, 2)
+        s, t = rng.integers(60, 170), rng.random() * 6.28
+        for dx in (-n * k, 0, n * k):            # draw across the edges so it tiles
+            for dy in (-n * k, 0, n * k):
+                X, Y = x + dx, y + dy
+                if i % 3 == 0:
+                    d.line([(X + j * 7 * math.cos(t) - 22 * math.sin(j / 3) * math.sin(t), Y + j * 7 * math.sin(t) + 22 * math.sin(j / 3) * math.cos(t)) for j in range(34)], fill=c, width=12, joint="curve")
+                elif i % 3 == 1:
+                    d.ellipse([X - s / 2, Y - s / 2, X + s / 2, Y + s / 2], outline=c, width=12)
+                else:
+                    d.polygon([(X + s * .6 * math.cos(t + a), Y + s * .6 * math.sin(t + a)) for a in (0, 2.1, 4.2)], outline=c, width=12)
+    return from_pil("carpet", im.resize((n // 2, n // 2), Image.LANCZOS))
+
+
+def pin_texture():
+    """Painted coat of a used pin: neck stripes, badge, base ring, scuffs. u goes round, v goes up."""
+    n, k = 1024, 2
+    im = Image.new("RGB", (n * k, n * k), "#fbfaf6")
+    d = ImageDraw.Draw(im, "RGBA")
+    Y = lambda inch: (1 - inch / 15) * n * k
+    for a, b in ((9.05, 9.72), (10.28, 10.95)):
+        d.rectangle([0, Y(b), n * k, Y(a)], fill="#c70f1b")
+    d.rectangle([0, Y(0.42), n * k, Y(0)], fill="#d9d5ca")           # nylon base ring
+    d.rectangle([0, Y(0.47), n * k, Y(0.42)], fill="#6f6a62")
+    f = ImageFont.truetype(os.path.join(HERE, "fonts", "Yellowtail.ttf"), 250)
+    wide = 15 / (math.pi * 4.6)                                      # undo the squash of wrapping round the belly
+    for u in (0.25, 0.75):
+        badge = Image.new("RGBA", (760, 520), (0, 0, 0, 0))
+        g = ImageDraw.Draw(badge)
+        pts = [(380 + (118 if i % 2 == 0 else 48) * math.cos(-math.pi / 2 + i * math.pi / 5), 125 + (118 if i % 2 == 0 else 48) * math.sin(-math.pi / 2 + i * math.pi / 5)) for i in range(10)]
+        g.polygon(pts, fill="#c70f1b")
+        g.text((380, 350), "Ten Pin", font=f, fill="#c70f1b", anchor="mm")
+        w = int(760 * .62 * wide)
+        badge = badge.resize((w, int(520 * .62)), Image.LANCZOS)
+        im.paste(badge, (int(u * n * k - w / 2), int(Y(7.1))), badge)
+    for i in range(240):                                             # scuffs, thickest where pins meet each other
+        h = rng.normal(4.6, 1.0) if i % 4 else rng.uniform(0.6, 14)
+        x, y, ln = rng.uniform(0, n * k), Y(h), rng.uniform(8, 80)
+        g_ = int(rng.uniform(60, 150))
+        d.line([(x, y), (x + ln, y + rng.normal(0, 14))], fill=(g_, g_, g_ + 6, int(rng.uniform(18, 95))), width=int(rng.integers(1, 5)))
+    a = np.asarray(im.resize((n, n), Image.LANCZOS)).astype(np.float32) / 255
+    a = a * (0.965 + 0.035 * smooth_noise(n, n, 24, 16))[..., None]
+    return image_from("pin", np.clip(a[::-1], 0, 1))
+
+
 WOOD = mat("wood", rough=0.25, image=wood_texture())
-CREAM, TEAL, DEEP = mat("cream", "#f3e6c8"), mat("teal", "#1f9d97"), mat("deepteal", "#0f5f62")
-RED, YELLOW, WHITE = mat("red", "#d2292d"), mat("yellow", "#f4b731"), mat("white", "#f6f3ea")
-WALNUT, DARK, GUTTER = mat("walnut", "#6d3f22"), mat("dark", "#1d1a1b"), mat("gutter", "#5b5a5c", 0.35)
-CARPET, CHROME = mat("carpet", "#8a1f2b"), mat("chrome", "#c9ccd0", 0.15)
-LAMP = mat("glow_lamp", "#fff0d2", emit=17.0)
-PINLAMP = mat("glow_pins", "#fff8ea", emit=22.0)
-PORTHOLE = mat("glow_porthole", "#ffd58a", emit=4.0)
+WALL, MASK, ROOF = mat("wall", "#43348c"), mat("mask", "#2c2168"), mat("ceiling", "#221b4a")
+PANEL, CURTAIN, CAP = mat("panel", "#8e86bd"), mat("curtain", "#17113a"), mat("cap", "#2b2547", 0.25)
+WHITE, DARK, GUTTER = mat("white", "#f2f0fa"), mat("dark", "#141122"), mat("gutter", "#4a4660", 0.35)
+CARPET, CHROME = mat("carpet", image=carpet_texture()), mat("chrome", "#c9ccd8", 0.15)
+SOFA, SOFA2 = mat("sofa", "#c2256f"), mat("sofa2", "#158a99")
+PINLAMP = mat("glow_pins", "#f4f2ff", emit=20.0)
+PINK, CYAN, AMBER = mat("glow_pink", "#ff2f92", emit=34.0), mat("glow_cyan", "#1fd3f0", emit=26.0), mat("glow_amber", "#ffb52e", emit=26.0)
+VIOLET, LIME = mat("glow_violet", "#8d55ff", emit=34.0), mat("glow_lime", "#5cf07a", emit=22.0)
+LED = mat("glow_led", "#a35cff", emit=13.0)       # the strips along every lane; the game animates them
+TVGLOW = mat("glow_tv", "#7fa8ff", emit=1.6)
 
 # ---------------------------------------------------------------- mesh helpers
-hall_objs = []
+hall_objs = []      # surfaces the bake lights
+glow_objs = []      # neon: lights the bake, but needs no lightmap of its own
+bake_only = []      # screens: they light the bake, and the game draws its own on top
+
+
+def keep(ob, material):
+    (bake_only if material.name == "glow_tv" else glow_objs if material.name.startswith("glow_") else hall_objs).append(ob)
 
 
 def mesh(name, verts, faces, material, uvs=None, smooth=False, hall=True):
@@ -163,7 +232,7 @@ def mesh(name, verts, faces, material, uvs=None, smooth=False, hall=True):
     ob = bpy.data.objects.new(name, me)
     scene.collection.objects.link(ob)
     if hall:
-        hall_objs.append(ob)
+        keep(ob, material)
     return ob
 
 
@@ -217,6 +286,30 @@ def wall_star(cx, cz, r, y, material, **k):
     return star_mesh(starburst(cx, cz, r, **k), (cx, cz), lambda p, f, m: mesh("star", [(x, y, z) for x, z in p], f, m), material)
 
 
+def tube(pts, material, r=0.016, closed=False, sides=5):
+    """Neon tube along a polyline of (x, y, z) points."""
+    P = np.array(pts, float)
+    n = len(P)
+    v, f = [], []
+    for i in range(n):
+        a = P[(i - 1) % n] if closed or i else P[i]
+        b = P[(i + 1) % n] if closed or i < n - 1 else P[i]
+        t = (b - a) / (np.linalg.norm(b - a) + 1e-9)
+        ref = np.array([0, 1.0, 0]) if abs(t[1]) < 0.9 else np.array([1.0, 0, 0])
+        u = np.cross(t, ref)
+        u /= np.linalg.norm(u)
+        w = np.cross(t, u)
+        for k in range(sides):
+            q = 2 * math.pi * k / sides
+            v.append(tuple(P[i] + r * (math.cos(q) * u + math.sin(q) * w)))
+    for i in range(n if closed else n - 1):
+        j = (i + 1) % n
+        for k in range(sides):
+            m = (k + 1) % sides
+            f.append((i * sides + k, j * sides + k, j * sides + m, i * sides + m))
+    return mesh("tube", v, f, material, smooth=True)
+
+
 # ---------------------------------------------------------------- pin (USBC profile)
 PIN = [(0, 2.031), (0.75, 2.828), (2.25, 3.906), (3.375, 4.510), (4.5, 4.766), (5.875, 4.563), (7.25, 3.703),
        (8.625, 2.472), (9.375, 1.965), (10, 1.797), (10.875, 1.870), (11.75, 2.094), (12.625, 2.406), (13.5, 2.547)]
@@ -238,35 +331,31 @@ def pin_radius(h):
     return d / 2
 
 
-def build_pin():
-    stripes = [(9.15, 9.75), (10.35, 10.95)]
-    hs = sorted({0, 0.35, 0.75, 1.5, 2.25, 3, 3.75, 4.5, 5.25, 6, 6.75, 7.5, 8.2, 8.7, *sum(map(list, stripes), []),
-                 10.05, 11.4, 12, 12.6, 13.1, 13.5, 13.9, 14.25, 14.55, 14.8, 14.94})
-    seg = 28
-    verts, faces, idx = [], [], []
-    for h in hs:
-        for s in range(seg):
-            a = 2 * math.pi * s / seg
-            r = pin_radius(h) * IN
-            verts.append((r * math.cos(a), r * math.sin(a), h * IN))
+def build_pin(name, seg, hs, material):
+    """Lathed pin with a wrap-round UV map; the ring list decides how smooth the outline is."""
+    verts = [(pin_radius(h) * IN * math.cos(2 * math.pi * k / seg), pin_radius(h) * IN * math.sin(2 * math.pi * k / seg), h * IN) for h in hs for k in range(seg)]
+    faces, uvs = [], []
     for i in range(len(hs) - 1):
-        mid = (hs[i] + hs[i + 1]) / 2
-        red = any(a < mid < b for a, b in stripes)
-        for s in range(seg):
-            t = (s + 1) % seg
-            faces.append((i * seg + s, i * seg + t, (i + 1) * seg + t, (i + 1) * seg + s))
-            idx.append(int(red))
-    top = len(verts)
-    verts.append((0, 0, 15 * IN))
-    last = (len(hs) - 1) * seg
-    for s in range(seg):
-        faces.append((last + s, last + (s + 1) % seg, top))
-        idx.append(0)
-    ob = mesh("Pin", verts, faces, mat("pin_white", "#fbf8f0", 0.18), smooth=True, hall=False)
-    ob.data.materials.append(mat("pin_red", "#cf1f26", 0.2))
-    ob.data.polygons.foreach_set("material_index", idx)
-    # base cap, its own flat face
+        for k in range(seg):
+            t = (k + 1) % seg
+            faces.append((i * seg + k, i * seg + t, (i + 1) * seg + t, (i + 1) * seg + k))
+            uvs += [(k / seg, hs[i] / 15), ((k + 1) / seg, hs[i] / 15), ((k + 1) / seg, hs[i + 1] / 15), (k / seg, hs[i + 1] / 15)]
+    top, last = len(verts), (len(hs) - 1) * seg
+    verts += [(0, 0, 15 * IN), (0, 0, 0)]
+    for k in range(seg):
+        faces.append((last + k, last + (k + 1) % seg, top))
+        uvs += [(k / seg, hs[-1] / 15), ((k + 1) / seg, hs[-1] / 15), ((k + .5) / seg, 1)]
+        faces.append(((k + 1) % seg, k, top + 1))
+        uvs += [(0.5, 0.01)] * 3
+    ob = mesh(name, verts, faces, material, smooth=True, hall=False)
+    ob.data.uv_layers[0].data.foreach_set("uv", np.array(uvs, np.float32).ravel())
     return ob
+
+
+def build_pins():
+    m = mat("pin", rough=0.14, image=pin_texture())
+    fine = [0, 0.12, 0.35, 0.75, 1.3, 1.9, 2.5, 3.1, 3.7, 4.2, 4.7, 5.2, 5.8, 6.4, 7, 7.5, 8, 8.5, 9, 9.4, 9.8, 10.2, 10.6, 11, 11.4, 11.8, 12.2, 12.6, 13, 13.4, 13.75, 14.05, 14.3, 14.52, 14.7, 14.84, 14.94]
+    return [build_pin("Pin", 40, fine, m), build_pin("PinFar", 14, [0, 0.75, 2.2, 3.4, 4.6, 5.9, 7.2, 8.6, 10, 11.4, 12.6, 13.5, 14.3, 14.8], m)]
 
 
 def build_ball():
@@ -293,11 +382,13 @@ def build_ball():
     return ob
 
 
-def text(body, size, extrude, loc, material, hall=True, bevel=0.0):
+def text(body, size, extrude, loc, material, hall=True, bevel=0.0, neon=False):
     cu = bpy.data.curves.new("text", "FONT")
     cu.body, cu.size, cu.extrude, cu.bevel_depth = body, size, extrude, bevel
+    if neon:
+        cu.fill_mode, cu.bevel_resolution = "NONE", 1
     cu.align_x, cu.align_y = "CENTER", "CENTER"
-    cu.resolution_u = 6
+    cu.resolution_u = 4 if neon else 6
     cu.font = bpy.data.fonts.load(os.path.join(HERE, "fonts", "Yellowtail.ttf"), check_existing=True)
     ob = bpy.data.objects.new("text", cu)
     scene.collection.objects.link(ob)
@@ -315,17 +406,20 @@ def text(body, size, extrude, loc, material, hall=True, bevel=0.0):
     out = bpy.data.objects.new("text", me)
     scene.collection.objects.link(out)
     if hall:
-        hall_objs.append(out)
+        keep(out, material)
     return out
 
 
+SWEEPNEON = mat("sweep_neon", "#ff2f92", emit=1.0)
+
+
 def build_sweep():
-    parts = [box(-0.755, 0.755, -0.02, 0.02, 0, 0.24, WHITE, hall=False),
-             box(-0.755, 0.755, -0.024, -0.02, 0.03, 0.055, RED, hall=False),
-             box(-0.755, 0.755, -0.024, -0.02, 0.185, 0.21, RED, hall=False),
+    parts = [box(-0.755, 0.755, -0.02, 0.02, 0, 0.24, CURTAIN, hall=False),
+             box(-0.755, 0.755, -0.024, -0.02, 0.03, 0.055, SWEEPNEON, hall=False),
+             box(-0.755, 0.755, -0.024, -0.02, 0.185, 0.21, SWEEPNEON, hall=False),
              box(-0.74, -0.70, -0.015, 0.015, 0.24, 1.1, DARK, hall=False),
              box(0.70, 0.74, -0.015, 0.015, 0.24, 1.1, DARK, hall=False),
-             text("Ten Pin", 0.15, 0.002, (0, -0.024, 0.122), DEEP, hall=False)]
+             text("Ten Pin", 0.15, 0.002, (0, -0.024, 0.122), SWEEPNEON, hall=False)]
     return join(parts, "Sweep")
 
 
@@ -356,7 +450,7 @@ def build_lane(cx):
             f.append((2 * i, 2 * i + 2, 2 * i + 3, 2 * i + 1))
         mesh("gutter", v, f, GUTTER, smooth=True)
         side_shape_x = gx + s * r
-        box(min(side_shape_x, side_shape_x + s * 0.02), max(side_shape_x, side_shape_x + s * 0.02), 17.75, PIT_Y, -0.3, 0.9, WHITE, "zZ")
+        box(min(side_shape_x, side_shape_x + s * 0.02), max(side_shape_x, side_shape_x + s * 0.02), 17.75, PIT_Y, -0.3, 0.9, PANEL, "zZ")
     # markers: seven arrows, approach-side dots, foul line
     for k in range(-3, 4):
         x, y = cx + k * 5 * LANE_W / 39, 4.75 - abs(k) * 0.16
@@ -364,13 +458,13 @@ def build_lane(cx):
     for k in (-4, -3, -2, 2, 3, 4):
         dot(cx + k * 3.4 * LANE_W / 39, 2.1)
     floor(cx - HALF, cx + HALF, -0.012, 0.012, 0.0012, DARK)
-    for y in (-0.15, -3.6):
+    for y in (-0.15, -3.9):
         for k in range(-3, 4):
             dot(cx + k * 5 * LANE_W / 39, y)
     # pit and pinsetter bay
     floor(cx - OUTER, cx + OUTER, LANE_END, PIT_Y, -0.28, DARK)
     mesh("deck_end", [(cx - OUTER, LANE_END, -0.28), (cx + OUTER, LANE_END, -0.28), (cx + OUTER, LANE_END, -0.12), (cx - OUTER, LANE_END, -0.12)], [(0, 3, 2, 1)], DARK)
-    mesh("curtain", [(cx - OUTER, PIT_Y, -0.28), (cx + OUTER, PIT_Y, -0.28), (cx + OUTER, PIT_Y, 1.25), (cx - OUTER, PIT_Y, 1.25)], [(0, 1, 2, 3)], DEEP)
+    mesh("curtain", [(cx - OUTER, PIT_Y, -0.28), (cx + OUTER, PIT_Y, -0.28), (cx + OUTER, PIT_Y, 1.25), (cx - OUTER, PIT_Y, 1.25)], [(0, 1, 2, 3)], CURTAIN)
     mesh("bay_roof", [(cx - OUTER, MASK_Y, 1.25), (cx + OUTER, MASK_Y, 1.25), (cx + OUTER, PIT_Y, 1.25), (cx - OUTER, PIT_Y, 1.25)], [(0, 3, 2, 1)], DARK)
     box(cx - 0.6, cx + 0.6, MASK_Y + 0.10, MASK_Y + 0.22, 0.93, 0.99, PINLAMP)
 
@@ -379,45 +473,47 @@ def dot(x, y, r=0.011):
     mesh("dot", [(x + r * math.cos(a), y + r * math.sin(a), .001) for a in np.linspace(0, 2 * math.pi, 12, endpoint=False)], [tuple(range(12))], DARK)
 
 
+def pin_outline(cx, cz, h, n=18):
+    """Neon pin silhouette, h metres tall."""
+    side = [(pin_radius(t) / 15 * h, (t / 15 - .5) * h) for t in np.linspace(0, 14.95, n)]
+    return [(cx + x, cz + z) for x, z in side] + [(cx - x, cz + z) for x, z in reversed(side)]
+
+
 def build_mural():
     y = MASK_Y
-    mesh("mask", [(-HALL_X, y, MASK_Z), (HALL_X, y, MASK_Z), (HALL_X, y, CEIL), (-HALL_X, y, CEIL)], [(0, 1, 2, 3)], TEAL)
-    mesh("mask_under", [(-HALL_X, y, MASK_Z), (HALL_X, y, MASK_Z), (HALL_X, y + .06, MASK_Z), (-HALL_X, y + .06, MASK_Z)], [(0, 3, 2, 1)], CREAM)
     X = HALL_X
-    e = iter(np.arange(1, 60) * 0.004)          # each layer sits a little nearer the bowler
-    rect = lambda x0, x1, z0, z1, m: wall_shape([(x0, z0), (x1, z0), (x1, z1), (x0, z1)], y - next(e), m)
-    rect(-X, X, MASK_Z, 1.10, RED)
-    rect(-X, X, 1.10, 1.15, CREAM)
-    # two swooping boomerang bands behind the sign
-    for col, off in ((DEEP, 0.0), (YELLOW, 0.34)):
-        yy = y - next(e)
-        for s in (-1, 1):
-            pts_lo, pts_hi = [], []
-            for i in range(25):
-                t = i / 24
-                x = s * (1.2 + t * (X - 1.2))
-                z = 1.42 + off + 0.95 * t ** 1.7
-                pts_lo.append((x, yy, z))
-                pts_hi.append((x, yy, z + 0.06 + 0.22 * t))
-            v = pts_lo + pts_hi
-            f = [(i, i + 1, i + 26, i + 25) if s > 0 else (i + 1, i, i + 25, i + 26) for i in range(24)]
-            mesh("swoosh", v, f, col)
-    for x, z, r, m in ((-3.55, 1.72, .46, CREAM), (3.55, 1.72, .46, CREAM), (-2.25, 2.95, .36, YELLOW), (2.25, 2.95, .36, YELLOW),
-                       (-4.2, 3.0, .24, CREAM), (4.2, 3.0, .24, CREAM), (-2.55, 1.62, .18, RED), (2.55, 1.62, .18, RED)):
-        wall_star(x, z, r, y - next(e), m)
-        wall_shape(disc(x, z, r * 0.12, 20), y - next(e), RED if m is not RED else CREAM)
-    # sign: red lozenge with script lettering standing off it
-    yy = y - next(e)
-    w, h = 1.72, 0.66
-    loz = [(w * abs(math.cos(a)) ** 0.62 * math.copysign(1, math.cos(a)), 2.22 + h * abs(math.sin(a)) ** 0.8 * math.copysign(1, math.sin(a))) for a in np.linspace(0, 2 * math.pi, 64, endpoint=False)]
-    wall_shape([(x * 1.045, 2.22 + (z - 2.22) * 1.10) for x, z in loz], yy, CREAM)
-    wall_shape(loz, yy - 0.006, RED)
-    text("Ten Pin", 1.02, 0.03, (0, yy - 0.05, 2.25), mat("glow_sign", "#fff3d6", emit=1.3))
-    for i in LANES:                              # lane number roundels
+    mesh("mask", [(-X, y, MASK_Z), (X, y, MASK_Z), (X, y, CEIL), (-X, y, CEIL)], [(0, 1, 2, 3)], MASK)
+    mesh("mask_under", [(-X, y, MASK_Z), (X, y, MASK_Z), (X, y + .06, MASK_Z), (-X, y + .06, MASK_Z)], [(0, 3, 2, 1)], CURTAIN)
+    line = lambda pts, m, r=.016, closed=False, d=.03: tube([(x, y - d, z) for x, z in pts], m, r, closed)
+    line([(-X, .83), (X, .83)], CYAN, .014)
+    line([(-X, 1.30), (X, 1.30)], PINK, .014)
+    for i in LANES:
         cx = i * PITCH
-        yy = y - next(e)
-        wall_shape(disc(cx, 0.952, 0.115, 32), yy, CREAM)
-        text(str(i + 3), 0.17, 0.001, (cx - 0.004, yy - 0.006, 0.955), RED)
+        text(str(i + 5), 0.30, 0, (cx, y - .03, 1.065), AMBER if i == 0 else CYAN, neon=True, bevel=.008)
+        # screen housing: the game puts live scores on the front
+        box(cx - .79, cx + .79, y - .11, y, 1.43, 2.36, DARK, "Y")
+        mesh("tv", [(cx - .75, y - .112, 1.473), (cx + .75, y - .112, 1.473), (cx + .75, y - .112, 2.317), (cx - .75, y - .112, 2.317)], [(0, 1, 2, 3)], TVGLOW)
+        # and the one hanging over the foul line, facing the bowlers
+        box(cx - .70, cx + .70, 1.97, 2.07, 2.66, 3.46, DARK)
+        for px in (-.45, .45):
+            box(cx + px - .015, cx + px + .015, 2.0, 2.03, 3.46, CEIL, CAP, "zZ")
+        mesh("tv", [(cx - .66, 1.968, 2.70), (cx + .66, 1.968, 2.70), (cx + .66, 1.968, 3.42), (cx - .66, 1.968, 3.42)], [(0, 1, 2, 3)], TVGLOW)
+    # the sign
+    text("Ten Pin", 1.75, 0, (0, y - .10, 3.62), PINK, neon=True, bevel=.017)
+    w, h = 2.55, .93
+    loz = [(w * abs(math.cos(a)) ** .62 * math.copysign(1, math.cos(a)), 3.60 + h * abs(math.sin(a)) ** .8 * math.copysign(1, math.sin(a))) for a in np.linspace(0, 2 * math.pi, 56, endpoint=False)]
+    line(loz, CYAN, .02, True)
+    line([(x * 1.05, 3.60 + (z - 3.60) * 1.1) for x, z in loz], VIOLET, .012, True)
+    for s in (-1, 1):
+        for k, m in enumerate((PINK, VIOLET, CYAN)):          # swooshes run out from the sign
+            line([(s * (2.9 + t * (X - 2.9)), 2.72 + k * .13 + (.75 + .12 * k) * t ** 1.7) for t in np.linspace(0, 1, 20)], m, .014)
+        for cx, cz, r, m in ((3.35, 4.1, .42, AMBER), (5.1, 4.25, .30, PINK), (8.6, 2.95, .34, AMBER)):
+            line(starburst(s * cx, cz, r, inner=.2), m, .011, True)
+        line(pin_outline(s * 6.6, 4.05, 1.05), CYAN, .015, True)
+        line(pin_outline(s * 7.25, 3.98, .85), PINK, .013, True)
+        line(disc(s * 8.25, 4.0, .33, 28), LIME, .015, True)
+        for hx, hz in ((-.08, .10), (.06, .13), (.02, -.02)):
+            line(disc(s * 8.25 + hx, 4.0 + hz, .035, 10), LIME, .008, True)
 
 
 def build_room():
@@ -427,73 +523,96 @@ def build_room():
     for i in range(n):
         x0 = -HALL_X + i * tw
         floor(x0, x0 + tw, -4.7, 0, 0, WOOD, [(0, 0.0), (1, 0.0), (1, 0.235), (0, 0.235)])
-    floor(-HALL_X, HALL_X, BACK_Y, -4.7, 0, CARPET)
-    mesh("ceiling", [(-HALL_X, BACK_Y, CEIL), (HALL_X, BACK_Y, CEIL), (HALL_X, MASK_Y, CEIL), (-HALL_X, MASK_Y, CEIL)], [(0, 3, 2, 1)], CREAM)
-    mesh("back", [(-HALL_X, BACK_Y, 0), (HALL_X, BACK_Y, 0), (HALL_X, BACK_Y, CEIL), (-HALL_X, BACK_Y, CEIL)], [(0, 3, 2, 1)], DEEP)
+    X = HALL_X
+    floor(-X, X, BACK_Y, -4.7, 0, CARPET, [(0, 0), (2 * X / 2.4, 0), (2 * X / 2.4, 7.3 / 2.4), (0, 7.3 / 2.4)])
+    tube([(-X, -4.7, .008), (X, -4.7, .008)], VIOLET, .012)
+    mesh("ceiling", [(-X, BACK_Y, CEIL), (X, BACK_Y, CEIL), (X, MASK_Y, CEIL), (-X, MASK_Y, CEIL)], [(0, 3, 2, 1)], ROOF)
+    mesh("back", [(-X, BACK_Y, 0), (X, BACK_Y, 0), (X, BACK_Y, CEIL), (-X, BACK_Y, CEIL)], [(0, 3, 2, 1)], WALL)
+    for k in range(9):                           # neon chevrons overhead, pointing at the pins
+        y = -7.5 + k * 2.9
+        m = (PINK, CYAN, VIOLET)[k % 3]
+        tube([(-X + .5, y, CEIL - .07), (0, y + 1.7, CEIL - .07), (X - .5, y, CEIL - .07)], m, .022)
     for s in (-1, 1):
-        X = s * HALL_X
-        side = lambda a, b, z0, z1, d, m: side_shape([(a, z0), (b, z0), (b, z1), (a, z1)], X - s * d, m)
-        side(BACK_Y, PIT_Y, 0, 1.0, 0, WALNUT)
-        side(BACK_Y, PIT_Y, 1.0, CEIL, 0, TEAL)
-        side(BACK_Y, MASK_Y, 1.0, 1.07, 0.006, CREAM)
-        side(BACK_Y, MASK_Y, 3.0, 3.06, 0.006, YELLOW)
-        for k in range(8):                       # fins and porthole lamps
-            y = -3.4 + k * 2.75
-            box(min(X, X - s * .10), max(X, X - s * .10), y - .05, y + .05, 0, CEIL, WALNUT, "zZ" + ("X" if s > 0 else "x"))
-            c = y + 1.375
-            if c < MASK_Y - .4:
-                side_shape(disc(c, 2.05, .40, 36), X - s * .010, CREAM)
-                side_shape(disc(c, 2.05, .33, 36), X - s * .014, RED)
-                p = starburst(c, 2.05, .30)
-                o = mesh("star", [(X - s * .018, a, b) for a, b in [(c, 2.05)] + p], [(0, i + 1, (i + 1) % len(p) + 1) for i in range(len(p))], CREAM)
-                if o.data.polygons[0].normal.x * s > 0:
-                    o.data.flip_normals()
-                side_shape(disc(c, 2.05, .10, 24), X - s * .022, PORTHOLE)
-        edge = sorted((X, s * (2 * PITCH + OUTER)))
-        box(*edge, 0, MASK_Y + .4, -0.1, 0.03, WALNUT, "zY")
-    for i in range(4):                           # capping between lanes
-        a = (-2 + i) * PITCH + OUTER
-        box(a, a + PITCH - 2 * OUTER, 0, MASK_Y + .4, -0.1, 0.03, WALNUT, "zY")
-    for k in range(8):                           # ceiling: beams and light bars
-        y = -4.2 + k * 2.9
-        box(-HALL_X, HALL_X, y - .14, y + .14, CEIL - .16, CEIL, TEAL, "ZxX")
-        if k < 7:
-            box(-2.9, 2.9, y + 1.30, y + 1.60, CEIL - .05, CEIL - .01, LAMP, "Z")
+        x = s * X
+        side_shape([(BACK_Y, 0), (PIT_Y, 0), (PIT_Y, CEIL), (BACK_Y, CEIL)], x, WALL)
+        for z, m in ((.95, CYAN), (4.3, PINK)):
+            tube([(x - s * .04, BACK_Y, z), (x - s * .04, MASK_Y, z)], m, .016)
+        for k in range(6):                       # neon pictures down each wall
+            c = -5.5 + k * 4.2
+            at = lambda pts, m, r=.018: tube([(x - s * .05, a, b) for a, b in pts], m, r, True)
+            if k % 3 == 0:
+                at(pin_outline(c - .35, 2.6, 2.0), PINK)
+                at(pin_outline(c + .45, 2.5, 1.7), CYAN)
+            elif k % 3 == 1:
+                at(starburst(c, 2.6, 1.0, inner=.2), AMBER, .015)
+            else:
+                at(disc(c, 2.6, .8, 36), LIME)
+                for hx, hz in ((-.18, .28), (.14, .34), (.04, -.02)):
+                    at(disc(c + hx, 2.6 + hz, .08, 12), LIME, .012)
+        edge = sorted((x, s * (LANES[-1] * PITCH + OUTER)))
+        box(*edge, 0, MASK_Y + .4, -0.1, 0.03, CAP, "zY")
+        led(s * (LANES[-1] * PITCH + OUTER + .012))
+        for bx, m in ((3.4, SOFA), (6.6, SOFA2)):  # lounge seats behind the approach
+            x0, x1 = sorted((s * bx, s * (bx + 2.2)))
+            box(x0, x1, -7.6, -6.9, .1, .45, m, "z")
+            box(x0, x1, -7.9, -7.55, .1, .95, m, "z")
+            box(x0, x1, -7.55, -7.0, .02, .1, VIOLET, "zZ")
+    for i in LANES[:-1]:                         # capping between lanes, with a light strip down each edge
+        a = i * PITCH + OUTER
+        b = a + PITCH - 2 * OUTER
+        box(a, b, 0, MASK_Y + .4, -0.1, 0.03, CAP, "zY")
+        led(a + .012)
+        led(b - .012)
+        box(a + .03, b - .03, 17.70, 17.75, .03, .80, CURTAIN, "zZY")
+        tube([((a + b) / 2, 17.68, .05), ((a + b) / 2, 17.68, .78)], VIOLET, .014)
+
+
+def led(x):
+    box(x - .010, x + .010, 0.02, MASK_Y, 0.03, 0.040, LED, "zyY")
+
+
+def stadium(straight, r, n=28):
+    """Points round a long oval centred on the origin, long side along x."""
+    out = []
+    for i in range(n):
+        a = 2 * math.pi * i / n + math.pi / n
+        out.append((math.copysign(straight, math.cos(a)) + r * math.cos(a), r * math.sin(a)))
+    return out
+
+
+def shell(prof, straight, cx=0.0, cy=0.0, hall=True, turn=False):
+    """Stacks stadium outlines: prof is a list of (radius, height, material for the band below)."""
+    out = []
+    ring = lambda r, z: [(cx + (y if turn else x), cy + (x if turn else y), z) for x, y in stadium(straight, r)]
+    n = 28
+    for (r0, z0, _), (r1, z1, m) in zip(prof, prof[1:]):
+        f = [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n)]
+        out.append(mesh("shell", ring(r0, z0) + ring(r1, z1), [q[::-1] for q in f] if turn else f, m, hall=hall))
+    r, z, m = prof[-1]
+    out.append(mesh("shell_top", ring(r, z), [tuple(range(n))[::-1] if turn else tuple(range(n))], m, hall=hall))
+    return out
 
 
 def ball_return(cx):
-    """Capsule-shaped rack with a hood, sitting between two lanes."""
-    def ring(rx, ry, z, n=36):
-        out = []
-        for i in range(n):
-            a = 2 * math.pi * i / n
-            x, y = math.cos(a), math.sin(a)
-            out.append((cx + rx * x, -2.0 + (ry - rx) * (1 if y > 0 else -1) * (abs(y) > 1e-6) + rx * y, z))
-        return out
-    prof = [(.12, .50, 0, RED), (.12, .50, .30, RED), (.20, .72, .36, CREAM), (.20, .72, .40, CREAM), (.17, .69, .41, DARK), (.15, .66, .385, DARK)]
-    n = 36
-    for (a, b, z, _), (a2, b2, z2, m) in zip(prof, prof[1:]):
-        v = ring(a, b, z) + ring(a2, b2, z2)
-        mesh("rack", v, [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n)], m, smooth=False)
-    mesh("rack_top", ring(.15, .66, .385), [tuple(range(n))], DARK)
-    # hood at the lane end, where balls pop up
-    v, f = [], []
-    for j, y in enumerate(np.linspace(-1.62, -1.30, 7)):
-        k = math.sqrt(max(0.0, 1 - ((j - 1) / 5.0) ** 2)) if j > 1 else 1
-        for i in range(13):
-            a = math.pi * i / 12
-            v.append((cx + .185 * k * math.cos(a), y, .40 + .27 * k * math.sin(a)))
-    for j in range(6):
-        for i in range(12):
-            f.append((j * 13 + i, j * 13 + i + 1, (j + 1) * 13 + i + 1, (j + 1) * 13 + i))
-    mesh("hood", v, f, TEAL, smooth=True)
-    for k, m in enumerate((mat("ball_y", "#e0a21c", .1), mat("ball_t", "#17807c", .1), mat("ball_r", "#a81d2c", .1))):
-        bpy.ops.mesh.primitive_uv_sphere_add(segments=28, ring_count=16, radius=.108, location=(cx, -1.86 - k * .222, .385 + .108))
+    """Rack between two of the other lanes."""
+    shell([(.12, 0, DARK), (.12, .30, DARK), (.20, .36, CAP), (.20, .385, PINK), (.20, .41, CAP), (.17, .41, CAP), (.15, .385, DARK)], .50, cx, -2.0, turn=True)
+    for k, m in enumerate((mat("ball_y", "#e0a21c", .1), mat("ball_t", "#12a5b0", .1), mat("ball_p", "#d0247a", .1), mat("ball_v", "#6b43d6", .1))):
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=22, ring_count=12, radius=.108, location=(cx, -1.6 - k * .235, .385 + .108))
         o = bpy.context.object
         o.data.materials.append(m)
         o.data.shade_smooth()
         bpy.ops.object.transform_apply(location=True)
         hall_objs.append(o)
+
+
+def build_tray():
+    """The player's own ball carousel. Balls ride at radius .155 round the island (see src/tray.js)."""
+    glow = mat("tray_neon", "#ff2f92", emit=1.0)
+    glow2 = mat("tray_neon2", "#1fd3f0", emit=1.0)
+    body, belt = mat("tray_body", "#2a2350", 0.22), mat("tray_belt", "#0d0b18", 0.5)
+    parts = shell([(.17, 0, body), (.17, .04, body), (.17, .055, glow2), (.17, .07, body), (.17, .28, body), (.285, .36, body), (.29, .40, body), (.29, .415, glow), (.29, .45, body), (.265, .455, CHROME), (.255, .40, body), (.255, .395, belt)], .62, hall=False)
+    parts += shell([(.05, .39, body), (.05, .43, body), (.05, .442, glow2), (.03, .46, body)], .62, hall=False)
+    return join(parts, "Tray")
 
 
 def denoise(img):
@@ -532,7 +651,7 @@ def bake(hall):
     bpy.context.view_layer.objects.active = hall
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.smart_project(angle_limit=math.radians(50), island_margin=0.0015, area_weight=0.0, correct_aspect=False)
+    bpy.ops.uv.smart_project(angle_limit=math.radians(50), island_margin=0.0010, area_weight=0.0, correct_aspect=False)
     bpy.ops.object.mode_set(mode="OBJECT")
     img = bpy.data.images.new("lightmap", LM_SIZE, LM_SIZE, float_buffer=True, is_data=True)
     for m in me.materials:
@@ -549,11 +668,18 @@ def bake(hall):
     w.color = (0, 0, 0)
     # hidden wash light for the mural
     la = bpy.data.lights.new("wash", "AREA")
-    la.shape, la.size, la.size_y, la.energy, la.color = "RECTANGLE", 8.6, 0.25, 170, (1, .93, .8)
+    la.shape, la.size, la.size_y, la.energy, la.color = "RECTANGLE", 17, 0.25, 60, (.75, .6, 1)
     lo = bpy.data.objects.new("wash", la)
     lo.location = (0, MASK_Y - 1.3, CEIL - .25)
     lo.rotation_euler = (math.radians(48), 0, 0)
     scene.collection.objects.link(lo)
+    # a dim, even light over the lanes and seats: the neon alone would leave the boards too dark to read
+    for y, depth, watts, col in ((8.5, 16, 330, (1, .86, .84)), (-2.4, 4.4, 150, (1, .84, .88)), (-8.5, 6, 90, (.7, .6, 1))):
+        fl = bpy.data.lights.new("fill", "AREA")
+        fl.shape, fl.size, fl.size_y, fl.energy, fl.color = "RECTANGLE", 17, depth, watts, col
+        fo = bpy.data.objects.new("fill", fl)
+        fo.location = (0, y, CEIL - .2)
+        scene.collection.objects.link(fo)
     b = scene.render.bake
     b.margin = 12
     b.use_pass_direct = b.use_pass_indirect = True
@@ -562,8 +688,8 @@ def bake(hall):
     px = denoise(img)
     px = px.reshape(LM_SIZE, LM_SIZE, 4)[..., :3]
     lit = px[px.max(axis=2) > 0]
-    scale = float(np.percentile(lit, 97.5))
-    print("lightmap median %.3f  97.5%% %.3f  max %.3f" % (np.median(lit), scale, lit.max()))
+    scale = float(min(np.percentile(lit, 99), 14 * np.median(lit)))   # brighter than this is just white
+    print("lightmap median %.3f  white at %.3f  max %.3f" % (np.median(lit), scale, lit.max()))
     enc = np.clip(px / scale, 0, 1)
     enc = np.where(enc <= .0031308, enc * 12.92, 1.055 * enc ** (1 / 2.4) - .055)
     out = bpy.data.images.new("lm_out", LM_SIZE, LM_SIZE)
@@ -580,26 +706,34 @@ def bake_cleanup(me):
         nt.nodes.remove(nt.nodes.active)
 
 
-def export(obs, name):
+def export(obs, name, bare=False):
     bpy.ops.object.select_all(action="DESELECT")
     for o in obs:
         o.select_set(True)
     bpy.ops.export_scene.gltf(filepath=os.path.join(OUT, name), export_format="GLB", use_selection=True, export_yup=True,
-                              export_image_format="JPEG", export_jpeg_quality=86, export_animations=False)
+                              export_image_format="JPEG", export_jpeg_quality=86, export_animations=False,
+                              export_normals=not bare, export_texcoords=not bare)
 
 
-for lane in LANES:
-    build_lane(lane * PITCH)
-build_mural()
-build_room()
-ball_return(PITCH / 2)
-ball_return(-PITCH * 1.5)
-hall = join(hall_objs, "Hall")
-light_scale = bake(hall)
-bake_cleanup(hall.data)
-export([hall], "alley.glb")
-bpy.data.objects.remove(hall)
-export([build_pin(), build_ball(), build_sweep()], "props.glb")
-files = {f: os.path.getsize(os.path.join(OUT, f)) for f in ("alley.glb", "props.glb", "lightmap.jpg")}
+if not PROPS:
+    for lane in LANES:
+        build_lane(lane * PITCH)
+    build_mural()
+    build_room()
+    for k in (-3.5, -1.5, 1.5, 3.5):
+        ball_return(k * PITCH)
+    hall = join(hall_objs, "Hall")
+    neon = join(glow_objs, "Neon")
+    print("triangles: hall %d, neon %d" % tuple(sum(len(p.vertices) - 2 for p in o.data.polygons) for o in (hall, neon)))
+    light_scale = bake(hall)
+    bake_cleanup(hall.data)
+    export([hall], "alley.glb")
+    export([neon], "neon.glb", bare=True)
+    for o in (hall, neon, *bake_only):
+        bpy.data.objects.remove(o)
+export([*build_pins(), build_ball(), build_sweep(), build_tray()], "props.glb")
+files = {f: os.path.getsize(os.path.join(OUT, f)) for f in ("alley.glb", "neon.glb", "props.glb", "lightmap.jpg", "ao.jpg", "throws.json") if os.path.exists(os.path.join(OUT, f))}
+if PROPS:
+    light_scale = json.load(open(os.path.join(OUT, "assets.json")))["lightmapScale"]
 json.dump({"lightmapScale": round(light_scale, 4), "bytes": files}, open(os.path.join(OUT, "assets.json"), "w"), indent=2)
 print(files)

@@ -5,6 +5,6 @@
   "type": "module",
   "scripts": {
     "start": "python3 -m http.server 8080",
-    "test": "node --test test/scoring.test.js test/physics.test.js"
+    "test": "node --test test/scoring.test.js test/physics.test.js test/computer.test.js"
   }
 }

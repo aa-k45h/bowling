@@ -35,6 +35,18 @@ export function laneFriction(z) {
   return d < 11.5 ? 0.04 : d > 13.5 ? 0.2 : 0.04 + (0.16 * (d - 11.5)) / 2;
 }
 
+/** The pin machine at time t of its cycle: sweep bar height and depth, how far the pins are lifted, 0 to 1. */
+export const SWAP_AT = 2.7;
+export const CYCLE_END = 4.3;
+export const freshStart = 0.75; // a fresh rack skips the lift
+export function machineAt(elapsed, fresh) {
+  const t = fresh ? elapsed + freshStart : elapsed;
+  const z = SWEEP_FRONT + (SWEEP_BACK - SWEEP_FRONT) * (span(t, 1.3, 2.05) - span(t, 2.05, SWAP_AT));
+  const y = 1.3 - 1.295 * (span(elapsed, 0, 0.45) - span(t, 3.75, CYCLE_END));
+  const raised = (fresh ? 1 : span(t, 0.45, 1.2)) - span(t, 2.75, 3.6);
+  return { t, y, z, lift: raised * LIFT };
+}
+
 export class BowlingLane {
   /** @param onHit called with (kind, speed): 'pin-ball' | 'pin-pin' | 'pin-wood' | 'ball-gutter' | 'ball-pit' */
   constructor(RAPIER, onHit = () => {}) {
@@ -144,8 +156,9 @@ export class BowlingLane {
   /**
    * @param x metres from lane centre  @param angle radians, positive to the right
    * @param speed m/s  @param spin -1 (hooks left) to 1 (hooks right)
+   * @param mass kg  @param hook how strongly this ball turns spin into hook
    */
-  throwBall({ x, angle, speed, spin, z = 0 }) {
+  throwBall({ x, angle, speed, spin, z = 0, mass = BALL_MASS, hook = 1 }) {
     this.removeBall();
     const { RigidBodyDesc, ColliderDesc, ActiveEvents } = this.R;
     const vx = Math.sin(angle) * speed;
@@ -153,15 +166,15 @@ export class BowlingLane {
     const roll = 0.72;
     const body = this.world.createRigidBody(
       RigidBodyDesc.dynamic().setTranslation(x, BALL_R + 0.001, z).setLinvel(vx, 0, vz)
-        .setAngvel({ x: (vz / BALL_R) * roll, y: 0, z: (-vx / BALL_R) * roll - spin * MAX_SPIN }).setCcdEnabled(true).setCanSleep(false),
+        .setAngvel({ x: (vz / BALL_R) * roll, y: 0, z: (-vx / BALL_R) * roll - spin * hook * MAX_SPIN }).setCcdEnabled(true).setCanSleep(false),
     );
     const c = this.world.createCollider(
-      ColliderDesc.ball(BALL_R).setMass(BALL_MASS).setFriction(0.12).setRestitution(0.55)
+      ColliderDesc.ball(BALL_R).setMass(mass).setFriction(0.12).setRestitution(0.55)
         .setCollisionGroups(groups(B, P | LANE_B | FIXED)).setActiveEvents(ActiveEvents.COLLISION_EVENTS),
       body,
     );
     this.kinds.set(c.handle, 'ball');
-    this.ball = { body, handle: c.handle, gutter: false };
+    this.ball = { body, handle: c.handle, gutter: false, mass };
     this.time = 0;
     this.reached = null;
     this.quiet = 0;
@@ -175,7 +188,7 @@ export class BowlingLane {
   }
 
   #ballFriction() {
-    const b = this.ball.body;
+    const { body: b, mass } = this.ball;
     const p = b.translation();
     if (Math.abs(p.x) > LANE.half || p.y > BALL_R + 0.006 || p.y < BALL_R - 0.02 || p.z < -LANE.end) return;
     const v = b.linvel();
@@ -184,7 +197,7 @@ export class BowlingLane {
     const sz = v.z - w.x * BALL_R;
     const slip = Math.hypot(sx, sz);
     if (slip < 1e-4) return;
-    const j = Math.min(laneFriction(p.z) * BALL_MASS * G * DT, slip * BALL_MASS * (2 / 7));
+    const j = Math.min(laneFriction(p.z) * mass * G * DT, slip * mass * (2 / 7));
     const jx = (-sx / slip) * j;
     const jz = (-sz / slip) * j;
     b.applyImpulse({ x: jx, y: 0, z: jz }, true);
@@ -275,13 +288,9 @@ export class BowlingLane {
   #stepCycle() {
     const c = this.cycle;
     c.t += DT;
-    const t = c.fresh ? c.t + 0.75 : c.t; // a fresh rack skips the lift
-    const down = span(c.t, 0, 0.45);
-    const sweepT = [1.3, 2.05, 2.7];
-    const z = SWEEP_FRONT + (SWEEP_BACK - SWEEP_FRONT) * (span(t, sweepT[0], sweepT[1]) - span(t, sweepT[1], sweepT[2]));
-    const y = 1.3 - 1.295 * (down - span(t, 3.75, 4.3));
+    const { t, y, z, lift } = machineAt(c.t, c.fresh);
     this.sweep.setNextKinematicTranslation({ x: 0, y, z });
-    if (!c.swapped && t >= sweepT[2]) {
+    if (!c.swapped && t >= SWAP_AT) {
       c.swapped = true;
       this.removeBall();
       if (c.fresh) {
@@ -293,9 +302,8 @@ export class BowlingLane {
         this.pins = this.pins.filter((q) => !q.down);
       }
     }
-    const raised = c.fresh ? 1 - span(t, 2.75, 3.6) : span(t, 0.45, 1.2) - span(t, 2.75, 3.6);
-    for (const { pin, x, z: pz } of c.held) pin.body.setNextKinematicTranslation({ x, y: raised * LIFT, z: pz });
-    if (t >= 4.3) {
+    for (const { pin, x, z: pz } of c.held) pin.body.setNextKinematicTranslation({ x, y: lift, z: pz });
+    if (t >= CYCLE_END) {
       for (const { pin } of c.held) {
         pin.body.setBodyType(this.R.RigidBodyType.Dynamic, true);
         pin.body.setLinvel({ x: 0, y: 0, z: 0 }, true);

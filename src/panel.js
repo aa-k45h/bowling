@@ -1,16 +1,16 @@
-// The Visuals panel: one switch per effect, a before/after button and the frame rate.
+// The visual effects page of the menu: one switch per effect, a before/after button and the frame rate.
 import { EFFECTS, BEFORE, FrameGuard } from './effects.js';
 import { $ } from './ui.js';
 
 export class VisualsPanel {
-  constructor(saved, apply, save) {
+  constructor(saved, apply, save, ease) {
     this.apply = apply;
     this.save = save;
     this.comparing = false;
     this.held = false; // the frame-rate guard is holding motion blur and particles off
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.on = Object.fromEntries(EFFECTS.map((e) => [e.id, saved?.[e.id] ?? (e.on && !(calm && (e.id === 'blur' || e.id === 'particles')))]));
-    this.guard = new FrameGuard((fps) => this.#tooSlow(fps));
+    this.guard = new FrameGuard((fps) => this.#tooSlow(fps), ease);
     $('effects').replaceChildren(...EFFECTS.map((e) => {
       const label = document.createElement('label');
       const box = document.createElement('input');
@@ -22,19 +22,7 @@ export class VisualsPanel {
       return label;
     }));
     $('compare').addEventListener('click', () => this.compare(!this.comparing));
-    $('visualsbtn').addEventListener('click', () => this.open($('visuals').hidden));
-    $('visualsclose').addEventListener('click', () => { this.open(false); $('visualsbtn').focus(); });
-    addEventListener('keydown', (e) => {
-      if (document.body.dataset.screen !== 'play' || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-      if (e.code === 'KeyV') this.open($('visuals').hidden);
-    });
     this.#update();
-  }
-
-  open(show) {
-    $('visuals').hidden = !show;
-    $('visualsbtn').setAttribute('aria-expanded', show);
-    if (!show) this.compare(false);
   }
 
   set(id, value) {
@@ -51,7 +39,7 @@ export class VisualsPanel {
     this.comparing = before;
     $('compare').setAttribute('aria-pressed', before);
     $('compare').textContent = before ? 'Showing before. Go back' : 'Show before';
-    $('visuals').classList.toggle('comparing', before);
+    $('menu-visuals').classList.toggle('comparing', before);
     this.#update();
   }
 
@@ -73,6 +61,6 @@ export class VisualsPanel {
   frame(dt) {
     this.guard.frame(dt);
     const text = `${Math.round(this.guard.fps)} fps`;
-    if (!$('visuals').hidden && $('fps').textContent !== text) $('fps').textContent = text;
+    if (!$('menu-visuals').hidden && !$('menu').hidden && $('fps').textContent !== text) $('fps').textContent = text;
   }
 }

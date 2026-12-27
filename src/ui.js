@@ -60,6 +60,13 @@ export function shout(text) {
   hide = setTimeout(() => c.classList.remove('show'), 1700);
 }
 
+/** What to do next, in one line, with an optional quieter second one. */
+export function hint(text, more = '') {
+  if ($('hint').dataset.text === text + more) return;
+  $('hint').dataset.text = text + more;
+  $('hint').replaceChildren(...(text ? [el('b', text), ...(more ? [el('span', more)] : [])] : []));
+}
+
 export function drawNames(count, names, colors) {
   $('names').replaceChildren(...Array.from({ length: count }, (_, i) => {
     const input = el('input');
@@ -67,7 +74,7 @@ export function drawNames(count, names, colors) {
     input.maxLength = 14;
     input.autocomplete = 'off';
     input.setAttribute('aria-label', `Name of player ${i + 1}`);
-    input.placeholder = `Player ${i + 1}`;
+    input.placeholder = count === 1 ? 'Your name' : `Player ${i + 1}`;
     input.value = names[i] ?? '';
     input.style.setProperty('--c', colors[i]);
     return input;
@@ -78,8 +85,9 @@ export function drawResult(players, best, isNew) {
   const order = [...players].sort((a, b) => currentTotal(b.rolls) - currentTotal(a.rolls));
   $('ranking').replaceChildren(...order.map((p) => {
     const li = el('li');
+    li.style.setProperty('--c', p.color);
     li.append(el('span', p.name), el('b', currentTotal(p.rolls)));
     return li;
   }));
-  $('best').textContent = isNew ? 'A new house record.' : `House record: ${best}`;
+  $('best').textContent = isNew ? `New house record: ${best}` : `House record: ${best}`;
 }

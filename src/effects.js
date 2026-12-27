@@ -2,9 +2,11 @@
 // Every effect is a switch: off means exactly how the game looked without it.
 import * as THREE from 'three';
 import { BALL_R, HEAD_Z, LANE } from './physics.js';
+import { HALL, PITCH } from './layout.js';
 
 /** Order and wording of the debug panel. `on` is the default. */
 export const EFFECTS = [
+  { id: 'glow', name: 'Neon glow', on: true },
   { id: 'noise', name: 'Surface noise', on: true },
   { id: 'normal', name: 'Normal maps', on: true },
   { id: 'rough', name: 'Roughness', on: true },
@@ -94,6 +96,7 @@ const SURFACES = {
   walnut: [0.45, 0.12, 0.50, 0.30, 1.1, 0.03, 0.20, 1],
   gutter: [0.30, 0.05, 0.50, 0.35, 1.3, 0.04, 0.24, 0],
   carpet: [0.55, 0.90, 0.95, 0.05, 4.0, 0.00, 0.02, 0],
+  cap: [0.10, 0.04, 0.24, 0.25, 1.4, 0.05, 0.45, 0],
   dark: [0.25, 0.30, 0.60, 0.30, 1.5, 0.03, 0.15, 0],
   paint: [0.10, 0.13, 0.46, 0.40, 2.7, 0.03, 0.28, 0],
   gloss: [0.03, 0.02, 0.10, 0.15, 2.0, 0.05, 0.60, 0],
@@ -117,9 +120,10 @@ uniform vec4 uSurfA, uSurfB;
 void main() {`;
 
 // Neighbouring lanes share one plank texture; shifting each by whole boards hides the repeat.
+const TILE = (2 * HALL.x) / Math.floor((2 * HALL.x) / 1.0541);
 const HALL_MAP = /* glsl */ `
 #ifdef USE_MAP
-  float tile = vWorldPos.z > 0.0 ? floor((vWorldPos.x + 4.75) / 1.0556) : floor(vWorldPos.x / 1.76 + 0.5) + 20.0;
+  float tile = vWorldPos.z > 0.0 ? floor((vWorldPos.x + ${HALL.x.toFixed(3)}) / ${TILE.toFixed(5)}) : floor(vWorldPos.x / ${PITCH.toFixed(3)} + 0.5) + 20.0;
   vec2 plankUv = vMapUv + vec2(floor(fract(sin(tile * 12.9898) * 43758.5) * 39.0) / 39.0 * uNoise, 0.0);
   diffuseColor *= textureGrad(map, plankUv, dFdx(vMapUv), dFdy(vMapUv));
 #endif`;
@@ -175,7 +179,7 @@ const HALL_SURFACE = /* glsl */ `
     float facing = clamp(dot(N, V), 0.0, 1.0);
     vec3 R = reflect(-V, Nb);
     // Aim the reflection at the real walls, not at infinity.
-    vec3 far_ = max((vec3(4.75, 3.5, 7.0) - vWorldPos) / R, (vec3(-4.75, 0.0, -17.62) - vWorldPos) / R);
+    vec3 far_ = max((vec3(${HALL.x.toFixed(2)}, ${HALL.ceiling.toFixed(2)}, ${HALL.back.toFixed(2)}) - vWorldPos) / R, (vec3(-${HALL.x.toFixed(2)}, 0.0, ${HALL.mask.toFixed(2)}) - vWorldPos) / R);
     float hit = max(min(min(far_.x, far_.y), far_.z), 0.0);
     vec3 dir = vWorldPos + R * hit - vec3(0.0, 1.1, -9.0);
     vec3 room = textureLod(tRoom, dir, rough * 7.5).rgb;
@@ -190,8 +194,9 @@ const HALL_SURFACE = /* glsl */ `
 
 const PROP_PARS = /* glsl */ `
 varying vec3 vObj;
-uniform float uNoise, uNormal, uRough;
+uniform float uNoise, uNormal, uRough, uGlow;
 uniform sampler2D tDetail, tBump;
+uniform vec2 uRim;
 uniform vec4 uProp; // bump, roughness, roughness variation, scuffing
 vec4 around(sampler2D t, float s) { // projected from the front and the side, so there is no seam
   vec3 k = abs(normalize(vec3(vObj.x, 0.0001, vObj.z)));
@@ -205,7 +210,7 @@ export class Surfaces {
   constructor(aniso) {
     const { detail, bump } = makeTextures(aniso);
     const v = (value) => ({ value });
-    this.u = { uNoise: v(0), uNormal: v(0), uRough: v(0), uAO: v(0), uEnv: v(0), uPlanar: v(0), tDetail: v(detail), tBump: v(bump), tAO: v(null), tRoom: v(null) };
+    this.u = { uNoise: v(0), uNormal: v(0), uRough: v(0), uAO: v(0), uEnv: v(0), uPlanar: v(0), uGlow: v(0), tDetail: v(detail), tBump: v(bump), tAO: v(null), tRoom: v(null) };
   }
 
   hall(material, name) {
@@ -218,9 +223,10 @@ export class Surfaces {
     material.customProgramCacheKey = () => 'hall';
   }
 
-  prop(material, { bump, rough, vary, scuff }) {
+  /** rim: how much neon catches the edges. lamp: light rising from the strips beside the pin deck. */
+  prop(material, { bump, rough, vary, scuff, rim = 0.35, lamp = 0 }) {
     material.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, this.u, { uProp: { value: new THREE.Vector4(bump, rough, vary, scuff) } });
+      Object.assign(sh.uniforms, this.u, { uProp: { value: new THREE.Vector4(bump, rough, vary, scuff) }, uRim: { value: new THREE.Vector2(rim, lamp) } });
       sh.vertexShader = sh.vertexShader.replace('void main() {', 'varying vec3 vObj;\nvoid main() {\n  vObj = position;');
       sh.fragmentShader = sh.fragmentShader
         .replace('void main() {', PROP_PARS)
@@ -232,7 +238,14 @@ export class Surfaces {
         .replace('#include <roughnessmap_fragment>', /* glsl */ `#include <roughnessmap_fragment>
           roughnessFactor = mix(roughnessFactor, clamp(uProp.y + (marks.g - 0.5) * uProp.z * 2.0 + wear * 0.35, 0.05, 1.0), uRough);`)
         .replace('#include <normal_fragment_maps>', /* glsl */ `#include <normal_fragment_maps>
-          normal = normalize(normal + vec3(around(tBump, 5.0).rg * 2.0 - 1.0, 0.0) * uProp.x * uNormal);`);
+          normal = normalize(normal + vec3(around(tBump, 5.0).rg * 2.0 - 1.0, 0.0) * uProp.x * uNormal);`)
+        .replace('#include <opaque_fragment>', /* glsl */ `
+          {
+            float edge = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 2.2);
+            vec3 neon = mix(vec3(0.10, 0.75, 1.0), vec3(1.0, 0.12, 0.52), smoothstep(-0.35, 0.35, normal.x));
+            outgoingLight += uGlow * (neon * edge * uRim.x + vec3(0.75, 0.35, 1.0) * exp(-max(vObj.y, 0.0) * 16.0) * uRim.y);
+          }
+          #include <opaque_fragment>`);
     };
     material.customProgramCacheKey = () => 'prop';
   }
@@ -351,7 +364,39 @@ export class Particles {
   clear() { for (const q of this.p) q.life = 0; }
 }
 
-// ------------------------------------------------------------- motion blur and colour grade, in one pass
+// ------------------------------------------------------------- glow, motion blur and colour grade, in one pass
+/** The glow: bright parts of the picture, shrunk and blurred. Quarter and eighth size, so it stays cheap. */
+function u0(pass) {
+  pass.bu = { tFrom: { value: null }, uStep: { value: new THREE.Vector2() }, uMode: { value: 0 } };
+  pass.bloom = new THREE.ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    uniforms: pass.bu,
+    vertexShader: 'varying vec2 vUv; void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: /* glsl */ `
+      varying vec2 vUv;
+      uniform sampler2D tFrom;
+      uniform vec2 uStep;
+      uniform int uMode;
+      vec3 lit(vec2 at) { // keeps saturated neon and near-white; leaves lit wood and walls alone
+        vec3 c = texture2D(tFrom, at).rgb;
+        float hi = max(c.r, max(c.g, c.b));
+        float lo = min(c.r, min(c.g, c.b));
+        return c * max(smoothstep(0.86, 1.0, lo + 0.12), smoothstep(0.86, 1.0, hi) * smoothstep(0.35, 0.75, hi - lo));
+      }
+      void main() {
+        vec3 c;
+        if (uMode == 0) c = (lit(vUv + uStep) + lit(vUv - uStep) + lit(vUv + vec2(uStep.x, -uStep.y)) + lit(vUv - vec2(uStep.x, -uStep.y))) * 0.25;
+        else {
+          c = texture2D(tFrom, vUv).rgb * 0.227;
+          c += (texture2D(tFrom, vUv + uStep * 1.385).rgb + texture2D(tFrom, vUv - uStep * 1.385).rgb) * 0.316;
+          c += (texture2D(tFrom, vUv + uStep * 3.231).rgb + texture2D(tFrom, vUv - uStep * 3.231).rgb) * 0.0703;
+        }
+        gl_FragColor = vec4(c, 1.0);
+      }`,
+  });
+}
+
 export class FinalPass {
   constructor() {
     // The picture is stored exactly as it would appear on screen (tone mapped, sRGB). Transparent
@@ -360,7 +405,10 @@ export class FinalPass {
     this.target.isXRRenderTarget = true; // makes three.js treat it like the screen
     const m = () => ({ value: new THREE.Matrix4() });
     const v = () => ({ value: new THREE.Vector3() });
-    this.u = { tColor: { value: this.target.texture }, tDepth: { value: this.target.depthTexture }, uInv: m(), uPrev: m(), uNow: m(), uBall: v(), uBallMove: v(), uBlur: { value: 0 }, uGrade: { value: 0 } };
+    this.u = { tColor: { value: this.target.texture }, tDepth: { value: this.target.depthTexture }, uInv: m(), uPrev: m(), uNow: m(), uBall: v(), uBallMove: v(), uBlur: { value: 0 }, uGrade: { value: 0 }, tNear: { value: null }, tWide: { value: null }, uGlow: { value: 0 } };
+    const small = () => new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false });
+    [this.glowA, this.glowB, this.glowC] = [small(), small(), small()];
+    u0(this);
     this.quad = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3)), new THREE.ShaderMaterial({
       depthTest: false,
       depthWrite: false,
@@ -372,7 +420,8 @@ export class FinalPass {
         uniform highp sampler2D tDepth;
         uniform mat4 uInv, uPrev, uNow;
         uniform vec3 uBall, uBallMove;
-        uniform float uBlur, uGrade;
+        uniform float uBlur, uGrade, uGlow;
+        uniform sampler2D tNear, tWide;
         void main() {
           vec3 c = texture2D(tColor, vUv).rgb;
           if (uBlur > 0.0) {
@@ -396,6 +445,10 @@ export class FinalPass {
               c /= total;
             }
           }
+          if (uGlow > 0.0) {
+            vec3 g = texture2D(tNear, vUv).rgb * 0.45 + texture2D(tWide, vUv).rgb * 0.95;
+            c = 1.0 - (1.0 - c) * (1.0 - min(g * uGlow, 1.0));
+          }
           gl_FragColor = vec4(c, 1.0);
           if (uGrade > 0.0) {
             vec3 g = gl_FragColor.rgb;
@@ -411,6 +464,7 @@ export class FinalPass {
         }`,
     }));
     this.quad.frustumCulled = false;
+    this.mix = this.quad.material;
     this.scene = new THREE.Scene().add(this.quad);
     this.cam = new THREE.Camera();
     this.lastEye = new THREE.Vector3();
@@ -418,7 +472,23 @@ export class FinalPass {
     this.ballSeen = false;
   }
 
-  setSize(w, h) { this.target.setSize(w, h); }
+  setSize(w, h) {
+    this.target.setSize(w, h);
+    this.glowA.setSize(Math.max(1, w >> 2), Math.max(1, h >> 2));
+    this.glowB.setSize(Math.max(1, w >> 3), Math.max(1, h >> 3));
+    this.glowC.setSize(Math.max(1, w >> 3), Math.max(1, h >> 3));
+  }
+
+  #pass(renderer, from, to, mode, x, y) {
+    const { bu } = this;
+    bu.tFrom.value = from.texture;
+    bu.uStep.value.set(x / from.width, y / from.height);
+    bu.uMode.value = mode;
+    this.quad.material = this.bloom;
+    renderer.setRenderTarget(to);
+    renderer.render(this.scene, this.cam);
+    this.quad.material = this.mix;
+  }
 
   render(renderer, scene, camera, ball, on, dt) {
     const { u } = this;
@@ -437,19 +507,31 @@ export class FinalPass {
     // Same shutter time whatever the frame rate.
     u.uBlur.value = on.blur && !cut && dt > 0.002 ? 0.45 * Math.min(1 / 60 / dt, 1.5) : 0;
     u.uGrade.value = on.grade ? 1 : 0;
-    if (!on.blur && !on.grade) return renderer.render(scene, camera);
+    u.uGlow.value = on.glow ? 1 : 0;
+    if (!on.blur && !on.grade && !on.glow) return renderer.render(scene, camera);
     renderer.setRenderTarget(this.target);
     renderer.render(scene, camera);
+    if (on.glow) {
+      this.#pass(renderer, this.target, this.glowA, 0, 1, 1);
+      this.#pass(renderer, this.glowA, this.glowB, 1, 1, 0);
+      this.#pass(renderer, this.glowB, this.glowC, 1, 0, 1);
+      this.#pass(renderer, this.glowC, this.glowB, 1, 2, 0);
+      this.#pass(renderer, this.glowB, this.glowC, 1, 0, 2);
+      u.tNear.value = this.glowA.texture;
+      u.tWide.value = this.glowC.texture;
+    }
     renderer.setRenderTarget(null);
     renderer.render(this.scene, this.cam);
   }
 }
 
 // ------------------------------------------------------------- frame-rate guard
-/** Calls `trip(fps)` once if the rate stays under 45 for a second and a half. */
+/** Calls `trip(fps)` once if the rate stays under 45 for a second and a half, and `ease()` while it is under 55. */
 export class FrameGuard {
-  constructor(trip) {
+  constructor(trip, ease = () => {}) {
     this.trip = trip;
+    this.ease = ease;
+    this.slack = 0;
     this.reset();
   }
 
@@ -464,6 +546,8 @@ export class FrameGuard {
     if (dt <= 0 || dt > 0.5 || document.hidden) return; // came back from another tab
     this.fps += (1 / dt - this.fps) * Math.min(1, dt * 3);
     if ((this.warm -= dt) > 0) return;
+    this.slack = this.fps < 55 ? this.slack + dt : 0;
+    if (this.slack > 0.7) { this.slack = 0; this.ease(); }
     this.low = this.fps < 45 ? this.low + dt : 0;
     if (this.low > 1.5 && !this.tripped) {
       this.tripped = true;
